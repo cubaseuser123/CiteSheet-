@@ -1,0 +1,29 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Environment & secrets
+.env
+.env.local
+
+# Local runtime data & caches
+*.duckdb
+*.duckdb.wal
+*.sqlite
+*.db
+.citesheet_cache/
+sessions/
+
+# Frontend (Next.js)
+node_modules/
+.next/
+out/
+
+# OS / editors
+.DS_Store
+Thumbs.db
