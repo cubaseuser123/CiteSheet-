@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     max_rows: int = 50000
     sessions_dir: Path = Path("sessions")
 
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
 
 settings = Settings()
 

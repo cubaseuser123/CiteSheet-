@@ -7,9 +7,16 @@ import duckdb
 import pytest
 from openpyxl import Workbook
 
+from backend.agent.state import CitedAnswer, Claim, SourceTag
+from backend.config import Settings
 from backend.tools.catalog import describe_table, get_catalog_summary, list_tables
 from backend.tools.ingest import ingest_file
-from backend.tools.sql_tool import run_sql, validate_select_sql
+from backend.tools.sql_tool import (
+    extract_sql_provenance,
+    fetch_source_rows,
+    run_sql,
+    validate_select_sql,
+)
 
 
 def test_ingest_csv_and_xlsx_preserves_source_row_and_excel_col(tmp_path: Path) -> None:
@@ -126,3 +133,75 @@ def test_ingest_sample_datasets_and_query_ground_truth(tmp_path: Path) -> None:
         "SELECT SUM(revenue) AS total FROM sales WHERE refund_status = 'Completed'",
     )
     assert res["rows"][0]["total"] == 1392109
+
+
+def test_config_has_default_cors_origins() -> None:
+    cfg = Settings()
+    assert "http://localhost:3000" in cfg.cors_origins
+    assert "http://127.0.0.1:3000" in cfg.cors_origins
+
+
+def test_state_models_validate_cited_answer() -> None:
+    tag = SourceTag(
+        tag_id="t1",
+        file="sales.csv",
+        sheet="csv",
+        columns=["region", "revenue"],
+        excel_cols=["A", "B"],
+        source_rows=[2, 3],
+        total_matching_rows=2,
+        code_type="sql",
+        code="SELECT * FROM sales",
+    )
+    claim = Claim(text="Total is 350", values=["350"], tag_ids=["t1"])
+    cited = CitedAnswer(summary="Total is 350", claims=[claim], source_tags=[tag])
+
+    assert cited.source_tags[0].tag_id == "t1"
+    assert cited.source_tags[0].source_rows == [2, 3]
+    assert cited.claims[0].status == "unverified"
+
+
+def test_extract_sql_provenance_tracks_where_and_count_star(tmp_path: Path) -> None:
+    csv_path = tmp_path / "sales.csv"
+    csv_path.write_text("region,revenue\nNorth,100\nWest,250\nWest,50\n", encoding="utf-8")
+    db_path = tmp_path / "data.duckdb"
+    catalog_path = tmp_path / "catalog.sqlite"
+    ingest_file(csv_path, db_path, catalog_path)
+
+    sql = "SELECT SUM(revenue) AS total FROM sales WHERE region = 'West'"
+    tag = extract_sql_provenance(db_path, catalog_path, sql, tag_id="t1")
+    assert tag is not None
+    assert tag["columns"] == ["revenue", "region"]
+    assert tag["excel_cols"] == ["B", "A"]
+    assert tag["source_rows"] == [3, 4]
+    assert tag["total_matching_rows"] == 2
+
+    count_tag = extract_sql_provenance(
+        db_path,
+        catalog_path,
+        "SELECT COUNT(*) AS n FROM sales",
+        tag_id="t2",
+    )
+    assert count_tag is not None
+    assert count_tag["columns"] == ["region", "revenue"]
+    assert count_tag["excel_cols"] == ["A", "B"]
+    assert count_tag["source_rows"] == [2, 3, 4]
+    assert count_tag["total_matching_rows"] == 3
+
+
+def test_fetch_source_rows_window_and_unknown_table(tmp_path: Path) -> None:
+    csv_path = tmp_path / "sales.csv"
+    csv_path.write_text("region,revenue\nNorth,100\nWest,250\nWest,50\n", encoding="utf-8")
+    db_path = tmp_path / "data.duckdb"
+    catalog_path = tmp_path / "catalog.sqlite"
+    ingest_file(csv_path, db_path, catalog_path)
+
+    fetched = fetch_source_rows(db_path, catalog_path, "sales", source_rows=[3], window=1)
+    assert fetched["total_rows"] == 3
+    row_nums: list[int] = []
+    for row in fetched["rows"]:
+        row_nums.append(int(row["_source_row"]))
+    assert row_nums == [2, 3, 4]
+
+    with pytest.raises(ValueError):
+        fetch_source_rows(db_path, catalog_path, "nonexistent")

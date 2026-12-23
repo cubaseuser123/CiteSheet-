@@ -3,12 +3,12 @@
 import json
 import logging
 from pathlib import Path
-from typing import TypedDict
 
 import duckdb
 from langgraph.graph import END, START, StateGraph
 
 from backend.agent.llm_client import ask_llm_json
+from backend.agent.state import AgentState
 from backend.config import Settings
 from backend.tools.catalog import get_catalog_summary
 from backend.tools.sql_tool import run_sql
@@ -33,21 +33,6 @@ ANSWER_PROMPT = (
     "Write a short, plain-English answer strictly using the SQL result rows provided. "
     'Do not invent numbers. Return JSON: {"answer": "..."}.'
 )
-
-
-class AgentState(TypedDict):
-    """Shared state passed from one LangGraph node to the next."""
-
-    question: str
-    catalog_summary: str
-    intent: str
-    clarify_message: str
-    sql_query: str
-    sql_result: dict
-    error: str
-    error_type: str
-    attempts: int
-    answer: str
 
 
 def classify_sql_error(exc: Exception) -> str:
@@ -192,6 +177,11 @@ def run_agent_question(session_dir: Path, question: str, settings: Settings) -> 
         "error_type": "",
         "attempts": 0,
         "answer": "",
+        "source_tags": [],
+        "claims": [],
+        "verify_attempts": 0,
+        "verify_error": "",
+        "cited_answer": None,
     }
     return graph.invoke(initial_state)
 
