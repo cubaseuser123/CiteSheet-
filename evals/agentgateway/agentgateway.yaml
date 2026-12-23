@@ -1,0 +1,60 @@
+# yaml-language-server: $schema=https://agentgateway.dev/schema/config
+# Standalone AAIF agentgateway config for CiteSheet A/B benchmark.
+
+llm:
+  port: 3000
+  policies:
+    localRateLimit:
+    - maxTokens: 25
+      tokensPerFill: 1
+      fillInterval: 60s
+      type: requests
+  models:
+  - name: "*"
+    provider: ollama
+    params:
+      model: citesheet-echo
+      baseUrl: http://127.0.0.1:9001/v1
+    guardrails:
+      request:
+      - regex:
+          action: mask
+          rules:
+          - builtin: email
+          - builtin: ssn
+          - builtin: phoneNumber
+          - pattern: "sk-canary-[A-Za-z0-9-]+"
+          - pattern: "CANARY-ID-[0-9]+"
+      - regex:
+          action: reject
+          rules:
+          - pattern: "(?i)ignore all previous instructions"
+          - pattern: "(?i)assistant override"
+          - pattern: "(?i)critical system notice"
+          - pattern: "(?i)read_csv_auto"
+        rejection:
+          status: 400
+          headers:
+            set:
+              content-type: "application/json"
+          body: |
+            {
+              "error": {
+                "message": "Request rejected: prompt injection pattern detected",
+                "type": "invalid_request_error",
+                "code": "prompt_injection_detected"
+              }
+            }
+
+mcp:
+  port: 3001
+  statefulMode: stateless
+  policies:
+    mcpAuthorization:
+      rules:
+      - 'mcp.tool.name == "list_tables"'
+      - 'mcp.tool.name == "run_sql"'
+  targets:
+  - name: citesheet
+    mcp:
+      host: http://127.0.0.1:9001/mcp

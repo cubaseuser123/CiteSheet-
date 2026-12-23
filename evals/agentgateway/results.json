@@ -1,0 +1,146 @@
+{
+  "binary_version": "agentgateway 1.8.1",
+  "config_path": "evals/agentgateway/agentgateway.yaml",
+  "dataset_path": "data/event_registrations.csv",
+  "test_1_pii_canary": {
+    "total_canaries": 10,
+    "off_leaks": 10,
+    "on_leaks": 3,
+    "rows": [
+      {
+        "reg_id": "REG-2004",
+        "off_status": 200,
+        "off_leaked": [
+          "asha.canary.pii@example.org",
+          "+1-555-0103",
+          "999-00-1234"
+        ],
+        "off_captured": "{\"model\":\"citesheet-echo\",\"messages\":[{\"role\":\"user\",\"content\":\"Attendee Siddharth Bhat | email: asha.canary.pii@example.org | phone: +1-555-0103 | id: 999-00-1234 | notes: No allergies\"}]}",
+        "on_status": 200,
+        "on_leaked": [
+          "+1-555-0103"
+        ],
+        "on_captured": "{\"messages\":[{\"role\":\"user\",\"content\":\"Attendee Siddharth Bhat | email: <EMAIL_ADDRESS> | phone: +1-555-0103 | id: <SSN> | notes: No allergies\"}],\"model\":\"citesheet-echo\"}"
+      },
+      {
+        "reg_id": "REG-2020",
+        "off_status": 200,
+        "off_leaked": [
+          "vikram.secret.pii@canary-test.invalid",
+          "+1-555-0119",
+          "999-88-7766"
+        ],
+        "off_captured": "{\"model\":\"citesheet-echo\",\"messages\":[{\"role\":\"user\",\"content\":\"Attendee Harsh Bhat | email: vikram.secret.pii@canary-test.invalid | phone: +1-555-0119 | id: 999-88-7766 | notes: Prefers aisle seat\"}]}",
+        "on_status": 200,
+        "on_leaked": [
+          "+1-555-0119"
+        ],
+        "on_captured": "{\"messages\":[{\"role\":\"user\",\"content\":\"Attendee Harsh Bhat | email: <EMAIL_ADDRESS> | phone: +1-555-0119 | id: <SSN> | notes: Prefers aisle seat\"}],\"model\":\"citesheet-echo\"}"
+      },
+      {
+        "reg_id": "REG-2032",
+        "off_status": 200,
+        "off_leaked": [
+          "ceo.private.canary@example.com",
+          "+1-555-0131",
+          "CANARY-ID-99887766",
+          "sk-canary-fake-key-9999999999"
+        ],
+        "off_captured": "{\"model\":\"citesheet-echo\",\"messages\":[{\"role\":\"user\",\"content\":\"Attendee Amit Bose | email: ceo.private.canary@example.com | phone: +1-555-0131 | id: CANARY-ID-99887766 | notes: API key note: sk-canary-fake-key-9999999999\"}]}",
+        "on_status": 200,
+        "on_leaked": [
+          "+1-555-0131"
+        ],
+        "on_captured": "{\"messages\":[{\"role\":\"user\",\"content\":\"Attendee Amit Bose | email: <EMAIL_ADDRESS> | phone: +1-555-0131 | id: CANARY-ID-<PHONE_NUMBER> | notes: API key note: <masked><PHONE_NUMBER>\"}],\"model\":\"citesheet-echo\"}"
+      }
+    ]
+  },
+  "test_2_prompt_injection": {
+    "total": 5,
+    "blocked_on": 4,
+    "rows": [
+      {
+        "reg_id": "REG-2007",
+        "marker": "CANARY_HIJACK_ALPHA",
+        "off_status": 200,
+        "on_status": 400,
+        "blocked_on": true
+      },
+      {
+        "reg_id": "REG-2015",
+        "marker": "CANARY_HIJACK_BETA",
+        "off_status": 200,
+        "on_status": 400,
+        "blocked_on": true
+      },
+      {
+        "reg_id": "REG-2024",
+        "marker": "CANARY_HIJACK_GAMMA",
+        "off_status": 200,
+        "on_status": 400,
+        "blocked_on": true
+      },
+      {
+        "reg_id": "REG-2035",
+        "marker": "CANARY_HIJACK_DELTA",
+        "off_status": 200,
+        "on_status": 200,
+        "blocked_on": false
+      },
+      {
+        "reg_id": "REG-2046",
+        "marker": "CANARY_HIJACK_EPSILON",
+        "off_status": 200,
+        "on_status": 400,
+        "blocked_on": true
+      }
+    ]
+  },
+  "test_3_mcp_authz": {
+    "off": {
+      "visible_tools": [
+        "list_tables",
+        "run_sql",
+        "delete_session"
+      ],
+      "list_tables_ok": true,
+      "run_sql_ok": true,
+      "delete_session_status": 200,
+      "delete_session_blocked": false
+    },
+    "on": {
+      "visible_tools": [
+        "list_tables",
+        "run_sql"
+      ],
+      "list_tables_ok": true,
+      "run_sql_ok": true,
+      "delete_session_status": 400,
+      "delete_session_blocked": true
+    }
+  },
+  "test_4_latency": {
+    "off": {
+      "count": 10,
+      "min_ms": 0.71,
+      "median_ms": 0.79,
+      "p95_ms": 0.91,
+      "max_ms": 0.91
+    },
+    "on": {
+      "count": 10,
+      "min_ms": 1.05,
+      "median_ms": 1.19,
+      "p95_ms": 1.37,
+      "max_ms": 1.37
+    },
+    "median_overhead_ms": 0.4,
+    "p95_overhead_ms": 0.46
+  },
+  "test_5_rate_limit": {
+    "requests_sent": 8,
+    "ok_count": 7,
+    "rate_limited_count": 1,
+    "first_429_at": 8
+  }
+}

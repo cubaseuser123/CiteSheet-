@@ -18,6 +18,7 @@ __pycache__/
 *.db
 .citesheet_cache/
 sessions/
+docker/bin/
 
 # Frontend (Next.js)
 node_modules/
