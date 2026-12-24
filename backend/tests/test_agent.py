@@ -150,3 +150,18 @@ def test_graph_stops_after_max_sql_attempts(tmp_path: Path, monkeypatch) -> None
     assert result["error_type"] == "disallowed_sql"
     assert result["error"] != ""
     assert "3 SQL attempts" in result["answer"]
+
+
+def test_stub_llm_json_returns_structured_claims() -> None:
+    """Offline stub should return summary and claims when the prompt asks for claims."""
+    from backend.agent.llm_client import stub_llm_json
+
+    result = stub_llm_json(
+        "Answer the question and return JSON with summary and claims.",
+        '[t1] sales.xlsx / Sales\nRows: [{"region": "West", "total_revenue": 500}]',
+    )
+    assert "West" in result["summary"]
+    assert len(result["claims"]) == 1
+    assert result["claims"][0]["tag_ids"] == ["t1"]
+    assert result["claims"][0]["values"] == ["West", "500"]
+

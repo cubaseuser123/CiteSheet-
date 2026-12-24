@@ -34,8 +34,57 @@ def extract_first_table(user_prompt: str) -> tuple[str, list[str]]:
     return "", []
 
 
+def build_stub_cited_reply(user_prompt: str) -> dict:
+    """Build structured summary and claims from the Rows JSON line for offline M2 runs."""
+    rows_line = ""
+    tag_id = "t1"
+
+    for line in user_prompt.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Rows:"):
+            rows_line = stripped
+        elif stripped.startswith("SourceTag:"):
+            candidate = stripped.replace("SourceTag:", "", 1).strip()
+            if candidate != "":
+                tag_id = candidate
+        elif stripped.startswith("[") and "]" in stripped:
+            candidate = stripped[1 : stripped.index("]")].strip()
+            if candidate != "":
+                tag_id = candidate
+
+    if rows_line == "":
+        return {"summary": "Query completed.", "claims": [], "answer": "Query completed."}
+
+    raw_json = rows_line[len("Rows:") :].strip()
+    try:
+        parsed_rows = json.loads(raw_json)
+    except json.JSONDecodeError:
+        parsed_rows = []
+
+    if not isinstance(parsed_rows, list) or len(parsed_rows) == 0:
+        msg = "No matching rows were found."
+        return {"summary": msg, "claims": [], "answer": msg}
+
+    first_row = parsed_rows[0]
+    values: list[str] = []
+    parts: list[str] = []
+    if isinstance(first_row, dict):
+        for key, val in first_row.items():
+            if val is not None:
+                values.append(str(val))
+                parts.append(f"{key}={val}")
+
+    claim_text = "Top result: " + ", ".join(parts)
+    summary = f"Based on the query result, here are the rows: {rows_line}"
+    return {
+        "summary": summary,
+        "claims": [{"text": claim_text, "values": values, "tag_ids": [tag_id]}],
+        "answer": summary,
+    }
+
+
 def stub_llm_json(system_prompt: str, user_prompt: str) -> dict:
-    """Return deterministic JSON responses so M1 runs and tests work offline."""
+    """Return deterministic JSON responses so runs and tests work offline."""
     lower_sys = system_prompt.lower()
     lower_user = user_prompt.lower()
 
@@ -66,6 +115,9 @@ def stub_llm_json(system_prompt: str, user_prompt: str) -> dict:
                 )
             }
         return {"sql": f'SELECT * FROM "{table_name}" LIMIT 5'}
+
+    if "claims" in lower_sys:
+        return build_stub_cited_reply(user_prompt)
 
     # final answer step: echo a simple summary including the returned rows
     for line in user_prompt.splitlines():
