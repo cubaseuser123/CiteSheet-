@@ -44,9 +44,12 @@ class AgentState(TypedDict):
     question: str
     catalog_summary: str
     intent: str
+    tool_choice: str 
     clarify_message: str
     sql_query: str
+    python_code: str 
     sql_result: dict
+    python_outputs: dict 
     error: str
     error_type: str
     attempts: int

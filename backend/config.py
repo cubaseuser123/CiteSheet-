@@ -22,6 +22,10 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
+    sandbox_mode: str = "docker"
+    sandbox_image: str = "citesheet-sandbox:latest"
+    sandbox_timeout_sec: int = 15 
+
 
 settings = Settings()
 
