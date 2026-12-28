@@ -130,3 +130,62 @@ def test_invalid_session_id_and_bad_uploads(tmp_path: Path) -> None:
     finally:
         settings.sessions_dir = old_dir
         settings.llm_stub_mode = old_stub
+
+
+def test_ask_cited_answer_rows_and_reverify_endpoints(tmp_path: Path) -> None:
+    old_dir = settings.sessions_dir
+    old_stub = settings.llm_stub_mode
+    settings.sessions_dir = tmp_path
+    settings.llm_stub_mode = True
+    try:
+        csv_bytes = b"region,revenue\nNorth,100\nWest,250\n"
+        up = client.post(
+            "/api/sessions/m2-demo/upload",
+            files={"file": ("sales.csv", csv_bytes, "text/csv")},
+        )
+        assert up.status_code == 200
+
+        ask = client.post(
+            "/api/sessions/m2-demo/ask",
+            json={"question": "What is revenue by region?"},
+        )
+        assert ask.status_code == 200
+        cited = ask.json()["cited_answer"]
+        assert cited is not None
+        assert cited["source_tags"][0]["tag_id"] == "t1"
+        assert cited["claims"][0]["status"] == "verified"
+
+        rows_resp = client.get("/api/sessions/m2-demo/rows?table=sales&rows=3")
+        assert rows_resp.status_code == 200
+        assert len(rows_resp.json()["rows"]) == 2
+        assert "_source_row" in rows_resp.json()["rows"][0]
+
+        bad_rows = client.get("/api/sessions/m2-demo/rows?table=sales&rows=notanint")
+        assert bad_rows.status_code == 400
+
+        missing_tbl = client.get("/api/sessions/m2-demo/rows?table=missing_tbl")
+        assert missing_tbl.status_code == 400
+
+        cited["claims"][0]["values"] = ["999999"]
+        rev_resp = client.post("/api/sessions/m2-demo/reverify", json=cited)
+        assert rev_resp.status_code == 200
+        assert rev_resp.json()["claims"][0]["status"] == "unverified"
+
+        no_db_resp = client.post("/api/sessions/no-db-session/reverify", json=cited)
+        assert no_db_resp.status_code == 400
+    finally:
+        settings.sessions_dir = old_dir
+        settings.llm_stub_mode = old_stub
+
+
+def test_cors_preflight_allows_configured_origin() -> None:
+    resp = client.options(
+        "/healthz",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == "http://localhost:3000"
+

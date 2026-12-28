@@ -165,3 +165,77 @@ def test_stub_llm_json_returns_structured_claims() -> None:
     assert result["claims"][0]["tag_ids"] == ["t1"]
     assert result["claims"][0]["values"] == ["West", "500"]
 
+
+def test_graph_produces_verified_cited_answer(tmp_path: Path) -> None:
+    """Graph should extract SourceTags, verify claims, and return a CitedAnswer."""
+    csv_path = tmp_path / "sales.csv"
+    csv_path.write_text("region,revenue\nNorth,100\nWest,250\n", encoding="utf-8")
+    ingest_file(csv_path, tmp_path / "data.duckdb", tmp_path / "catalog.sqlite")
+
+    result = run_agent_question(
+        tmp_path,
+        "What is revenue by region?",
+        Settings(llm_stub_mode=True),
+    )
+    cited = result["cited_answer"]
+    assert cited is not None
+    assert result["source_tags"][0]["tag_id"] == "t1"
+    assert len(result["source_tags"][0]["excel_cols"]) > 0
+    assert len(result["source_tags"][0]["source_rows"]) > 0
+    assert cited["claims"][0]["status"] == "verified"
+    assert len(cited["table_preview"]) > 0
+
+
+def test_graph_repair_pass_revises_or_marks_unverified(tmp_path: Path, monkeypatch) -> None:
+    """Verifier should allow 1 repair pass to fix claims, or mark them unverified."""
+    csv_path = tmp_path / "sales.csv"
+    csv_path.write_text("region,revenue\nNorth,100\n", encoding="utf-8")
+    ingest_file(csv_path, tmp_path / "data.duckdb", tmp_path / "catalog.sqlite")
+
+    answer_prompts: list[str] = []
+
+    def fake_recover_llm(system_prompt: str, user_prompt: str, settings: Settings) -> dict:
+        lower_sys = system_prompt.lower()
+        if "classify" in lower_sys:
+            return {"intent": "query", "message": ""}
+        if "write a duckdb" in lower_sys:
+            return {"sql": "SELECT region, revenue FROM sales"}
+        answer_prompts.append(user_prompt)
+        if len(answer_prompts) == 1:
+            return {
+                "summary": "North revenue was 999999.",
+                "claims": [{"text": "North is 999999", "values": ["999999"], "tag_ids": ["t1"]}],
+            }
+        assert "failed verification" in user_prompt
+        return {
+            "summary": "North revenue was 100.",
+            "claims": [{"text": "North is 100", "values": ["100"], "tag_ids": ["t1"]}],
+        }
+
+    monkeypatch.setattr("backend.agent.graph.ask_llm_json", fake_recover_llm)
+    recovered = run_agent_question(tmp_path, "Show revenue", Settings(llm_stub_mode=True))
+    assert recovered["verify_attempts"] == 1
+    assert recovered["cited_answer"]["claims"][0]["status"] == "revised"
+
+    persistent_calls = 0
+
+    def fake_always_wrong_llm(system_prompt: str, user_prompt: str, settings: Settings) -> dict:
+        nonlocal persistent_calls
+        lower_sys = system_prompt.lower()
+        if "classify" in lower_sys:
+            return {"intent": "query", "message": ""}
+        if "write a duckdb" in lower_sys:
+            return {"sql": "SELECT region, revenue FROM sales"}
+        persistent_calls += 1
+        return {
+            "summary": "North revenue was 999999.",
+            "claims": [{"text": "North is 999999", "values": ["999999"], "tag_ids": ["t1"]}],
+        }
+
+    monkeypatch.setattr("backend.agent.graph.ask_llm_json", fake_always_wrong_llm)
+    unverified = run_agent_question(tmp_path, "Show revenue", Settings(llm_stub_mode=True))
+    assert persistent_calls == 2
+    assert unverified["verify_attempts"] == 1
+    assert unverified["cited_answer"]["claims"][0]["status"] == "unverified"
+
+

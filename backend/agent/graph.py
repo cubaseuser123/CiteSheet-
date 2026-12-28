@@ -1,4 +1,4 @@
-"""A single agent LangGraph workflow: plan -> clarify | gather (retry <= 3) -> answer."""
+"""Single-agent LangGraph workflow: plan -> clarify | gather -> answer -> verify."""
 
 import json
 import logging
@@ -8,14 +8,16 @@ import duckdb
 from langgraph.graph import END, START, StateGraph
 
 from backend.agent.llm_client import ask_llm_json
-from backend.agent.state import AgentState
+from backend.agent.state import AgentState, CitedAnswer, Claim, SourceTag
+from backend.agent.verify import verify_claims
 from backend.config import Settings
 from backend.tools.catalog import get_catalog_summary
-from backend.tools.sql_tool import run_sql
+from backend.tools.sql_tool import extract_sql_provenance, run_sql
 
 logger = logging.getLogger(__name__)
 
 MAX_SQL_ATTEMPTS = 3
+MAX_VERIFY_REPAIRS = 1
 
 PLAN_PROMPT = (
     "Classify the user's spreadsheet question. "
@@ -30,8 +32,11 @@ SQL_PROMPT = (
 )
 
 ANSWER_PROMPT = (
-    "Write a short, plain-English answer strictly using the SQL result rows provided. "
-    'Do not invent numbers. Return JSON: {"answer": "..."}.'
+    "Write a short plain-English summary and extract every factual claim using ONLY the "
+    "SQL result rows provided. Every number or category in a claim must be listed in "
+    '"values" and cite the provided SourceTag id in "tag_ids". '
+    'Return JSON: {"summary": "...", "claims": [{"text": "...", "values": ["..."], '
+    '"tag_ids": ["t1"]}]}.'
 )
 
 
@@ -47,10 +52,18 @@ def classify_sql_error(exc: Exception) -> str:
     return "db_error"
 
 
-def build_graph(db_path: Path, settings: Settings):
-    """Build and compile StateGraph bound to one session database."""
+def _as_str_list(raw: object) -> list[str]:
+    """Convert an untyped JSON list into a list of strings safely."""
+    items: list[str] = []
+    if isinstance(raw, list):
+        for val in raw:
+            items.append(str(val))
+    return items
 
-    # this node will accept the prompt and decide what type of a prompt is it
+
+def build_graph(db_path: Path, catalog_path: Path, settings: Settings):
+    """Build and compile the StateGraph bound to one session database and catalog."""
+
     def plan_node(state: AgentState) -> dict:
         prompt = f"Catalog:\n{state['catalog_summary']}\n\nQuestion: {state['question']}"
         result = ask_llm_json(PLAN_PROMPT, prompt, settings)
@@ -62,14 +75,12 @@ def build_graph(db_path: Path, settings: Settings):
             "clarify_message": str(result.get("message", "")),
         }
 
-    # this node will ask a clarifying question before execution
     def clarify_node(state: AgentState) -> dict:
         msg = state["clarify_message"]
         if msg == "":
             msg = "Could you clarify which table or column you want to analyze?"
-        return {"answer": msg}
+        return {"answer": msg, "cited_answer": None}
 
-    # this node will calculate the sql code and return it back
     def gather_node(state: AgentState) -> dict:
         attempt_num = state["attempts"] + 1
         user_prompt = (
@@ -87,9 +98,14 @@ def build_graph(db_path: Path, settings: Settings):
 
         try:
             result = run_sql(db_path, sql_text)
+            tag = extract_sql_provenance(db_path, catalog_path, result["sql"], tag_id="t1")
+            tags: list[dict] = []
+            if tag is not None:
+                tags.append(tag)
             return {
                 "sql_query": result["sql"],
                 "sql_result": result,
+                "source_tags": tags,
                 "error": "",
                 "error_type": "",
                 "attempts": attempt_num,
@@ -100,47 +116,109 @@ def build_graph(db_path: Path, settings: Settings):
             return {
                 "sql_query": sql_text,
                 "sql_result": {},
+                "source_tags": [],
                 "error": str(exc),
                 "error_type": error_type,
                 "attempts": attempt_num,
             }
 
-    # this node forms the answer to be given back to the user
     def answer_node(state: AgentState) -> dict:
         if state["error"] != "":
-            return {
-                "answer": (
-                    f"I could not answer this after {state['attempts']} SQL attempts. "
-                    f"Last error ({state['error_type']}): {state['error']}"
-                )
-            }
+            err_msg = (
+                f"I could not answer this after {state['attempts']} SQL attempts. "
+                f"Last error ({state['error_type']}): {state['error']}"
+            )
+            return {"answer": err_msg, "claims": [], "cited_answer": None}
+
+        tag_id = "t1"
+        if len(state["source_tags"]) > 0:
+            tag_id = state["source_tags"][0]["tag_id"]
 
         rows_text = json.dumps(state["sql_result"].get("rows", []))
         prompt = (
             f"Question: {state['question']}\n"
+            f"SourceTag: {tag_id}\n"
             f"SQL: {state['sql_query']}\n"
             f"Rows: {rows_text}"
         )
-        reply = ask_llm_json(ANSWER_PROMPT, prompt, settings)
-        return {"answer": str(reply.get("answer", ""))}
+        if state["verify_error"] != "":
+            prompt = (
+                prompt
+                + f"\n\nYour previous claims failed verification: {state['verify_error']}\n"
+                + "Fix the numbers or tag_ids so every value matches Rows exactly."
+            )
 
-    # this will act like a conditional edge
+        reply = ask_llm_json(ANSWER_PROMPT, prompt, settings)
+        summary = str(reply.get("summary", reply.get("answer", "")))
+        raw_claims = reply.get("claims", [])
+        if not isinstance(raw_claims, list):
+            raw_claims = []
+
+        return {"answer": summary, "claims": raw_claims}
+
+    def verify_node(state: AgentState) -> dict:
+        if state["error"] != "":
+            return {}
+
+        repair_num = state["verify_attempts"]
+        source_tags: list[SourceTag] = []
+        for tag_dict in state["source_tags"]:
+            source_tags.append(SourceTag.model_validate(tag_dict))
+
+        claims: list[Claim] = []
+        for raw_claim in state["claims"]:
+            if isinstance(raw_claim, dict):
+                claims.append(
+                    Claim(
+                        text=str(raw_claim.get("text", "")),
+                        values=_as_str_list(raw_claim.get("values", [])),
+                        tag_ids=_as_str_list(raw_claim.get("tag_ids", [])),
+                    )
+                )
+
+        is_repair = repair_num > 0
+        checked, failures = verify_claims(db_path, claims, source_tags, is_repair=is_repair)
+
+        if len(failures) > 0 and repair_num < MAX_VERIFY_REPAIRS:
+            logger.info("Triggering 1 verification repair pass: %s", "; ".join(failures))
+            return {
+                "verify_attempts": repair_num + 1,
+                "verify_error": "; ".join(failures),
+            }
+
+        table_preview = state["sql_result"].get("rows", [])
+        cited = CitedAnswer(
+            summary=state["answer"],
+            claims=checked,
+            source_tags=source_tags,
+            table_preview=table_preview[:20],
+        )
+        return {
+            "verify_error": "",
+            "cited_answer": cited.model_dump(),
+        }
+
     def route_after_plan(state: AgentState) -> str:
         if state["intent"] == "query":
             return "gather"
         return "clarify"
 
-    # this will act like a conditional edge
     def route_after_gather(state: AgentState) -> str:
         if state["error"] != "" and state["attempts"] < MAX_SQL_ATTEMPTS:
             return "gather"
         return "answer"
+
+    def route_after_verify(state: AgentState) -> str:
+        if state["verify_error"] != "":
+            return "answer"
+        return END
 
     builder = StateGraph(AgentState)
     builder.add_node("plan", plan_node)
     builder.add_node("clarify", clarify_node)
     builder.add_node("gather", gather_node)
     builder.add_node("answer", answer_node)
+    builder.add_node("verify", verify_node)
 
     builder.add_edge(START, "plan")
     builder.add_conditional_edges(
@@ -154,7 +232,12 @@ def build_graph(db_path: Path, settings: Settings):
         route_after_gather,
         {"gather": "gather", "answer": "answer"},
     )
-    builder.add_edge("answer", END)
+    builder.add_edge("answer", "verify")
+    builder.add_conditional_edges(
+        "verify",
+        route_after_verify,
+        {"answer": "answer", END: END},
+    )
 
     return builder.compile()
 
@@ -165,7 +248,7 @@ def run_agent_question(session_dir: Path, question: str, settings: Settings) -> 
     db_path = session_dir / "data.duckdb"
     summary = get_catalog_summary(catalog_path)
 
-    graph = build_graph(db_path, settings)
+    graph = build_graph(db_path, catalog_path, settings)
     initial_state: AgentState = {
         "question": question,
         "catalog_summary": summary,
@@ -184,7 +267,3 @@ def run_agent_question(session_dir: Path, question: str, settings: Settings) -> 
         "cited_answer": None,
     }
     return graph.invoke(initial_state)
-
-
-
-
