@@ -10,32 +10,105 @@ from backend.config import Settings
 logger = logging.getLogger(__name__)
 
 
-def extract_first_table(user_prompt: str) -> tuple[str, list[str]]:
-    """Read the first table name and column list from a catalog summary string."""
+def extract_first_file_and_table(user_prompt: str) -> tuple[str, str, list[str]]:
+    """Read the first table name, source filename, and column list from catalog summary."""
     for line in user_prompt.splitlines():
         if not line.startswith("Table: "):
             continue
 
         parts = line.split("|")
         table_name = parts[0].replace("Table:", "").strip()
+        filename = ""
         col_names: list[str] = []
 
         for part in parts:
             trimmed = part.strip()
-            if trimmed.startswith("columns:"):
+            if trimmed.startswith("file:"):
+                filename = trimmed.replace("file:", "").strip()
+            elif trimmed.startswith("columns:"):
                 raw_cols = trimmed.replace("columns:", "").strip()
                 for item in raw_cols.split("; "):
                     name_only = item.split(" (")[0].strip()
                     if name_only != "":
                         col_names.append(name_only)
 
-        return table_name, col_names
+        return table_name, filename, col_names
 
-    return "", []
+    return "", "", []
+
+
+def extract_first_table(user_prompt: str) -> tuple[str, list[str]]:
+    """Read the first table name and column list from a catalog summary string."""
+    table_name, _, col_names = extract_first_file_and_table(user_prompt)
+    return table_name, col_names
+
+
+def build_stub_python_script(user_prompt: str) -> str:
+    """Return an offline script using stdlib/openpyxl that computes a column median."""
+    _, filename, col_names = extract_first_file_and_table(user_prompt)
+    target_file = filename or "sales.csv"
+    metric_col = "revenue"
+    if metric_col not in col_names and len(col_names) > 0:
+        metric_col = col_names[-1]
+
+    if target_file.lower().endswith(".xlsx"):
+        loader_block = (
+            "from openpyxl import load_workbook\n"
+            "wb = load_workbook(path, data_only=True)\n"
+            "ws = wb.active\n"
+            "rows_iter = ws.iter_rows(values_only=True)\n"
+            "headers = list(next(rows_iter, []))\n"
+            "col_idx = len(headers) - 1\n"
+            "for i, name in enumerate(headers):\n"
+            f"    if str(name) == \"{metric_col}\":\n"
+            "        col_idx = i\n"
+            "        break\n"
+            "for row in rows_iter:\n"
+            "    if col_idx >= 0 and col_idx < len(row) and row[col_idx] is not None:\n"
+            "        try:\n"
+            "            nums.append(float(row[col_idx]))\n"
+            "        except (TypeError, ValueError):\n"
+            "            pass\n"
+        )
+    else:
+        loader_block = (
+            "import csv\n"
+            'with open(path, "r", encoding="utf-8") as f:\n'
+            "    reader = csv.DictReader(f)\n"
+            "    for row in reader:\n"
+            f'        raw = row.get("{metric_col}", "")\n'
+            '        if raw is not None and str(raw).strip() != "":\n'
+            "            try:\n"
+            "                nums.append(float(raw))\n"
+            "            except ValueError:\n"
+            "                pass\n"
+        )
+
+    return (
+        "import json\n"
+        "import os\n"
+        "import statistics\n"
+        "from pathlib import Path\n\n"
+        'data_dir = Path(os.environ.get("CITE_DATA_DIR", "/data"))\n'
+        'out_dir = Path(os.environ.get("CITE_OUT_DIR", "/out"))\n'
+        f'path = data_dir / "{target_file}"\n'
+        "nums = []\n"
+        f"{loader_block}"
+        "median_val = 0.0\n"
+        "if len(nums) > 0:\n"
+        "    median_val = round(float(statistics.median(nums)), 2)\n"
+        "payload = {\n"
+        f'    "metric": "{metric_col}",\n'
+        '    "median": median_val,\n'
+        '    "row_count": len(nums),\n'
+        "}\n"
+        '(out_dir / "result.json").write_text(json.dumps([payload]), encoding="utf-8")\n'
+        "print(json.dumps([payload]))\n"
+    )
 
 
 def build_stub_cited_reply(user_prompt: str) -> dict:
-    """Build structured summary and claims from the Rows JSON line for offline M2 runs."""
+    """Build structured summary and claims from the Rows JSON line for offline M2/M3 runs."""
     rows_line = ""
     tag_id = "t1"
 
@@ -92,6 +165,7 @@ def stub_llm_json(system_prompt: str, user_prompt: str) -> dict:
         if "ambiguous" in lower_user or "vague" in lower_user:
             return {
                 "intent": "ambiguous",
+                "tool": "sql",
                 "message": (
                     "Your question is ambiguous. Which column or metric do you want to analyze?"
                 ),
@@ -99,9 +173,15 @@ def stub_llm_json(system_prompt: str, user_prompt: str) -> dict:
         if "stock price" in lower_user or "weather" in lower_user:
             return {
                 "intent": "unanswerable",
+                "tool": "sql",
                 "message": "The uploaded spreadsheets do not contain that information.",
             }
-        return {"intent": "query", "message": ""}
+        tool = "sql"
+        for keyword in ("median", "correlation", "percentile", "standard deviation", "python"):
+            if keyword in lower_user:
+                tool = "python"
+                break
+        return {"intent": "query", "tool": tool, "message": ""}
 
     if "write a duckdb" in lower_sys:
         table_name, col_names = extract_first_table(user_prompt)
@@ -115,6 +195,9 @@ def stub_llm_json(system_prompt: str, user_prompt: str) -> dict:
                 )
             }
         return {"sql": f'SELECT * FROM "{table_name}" LIMIT 5'}
+
+    if "write a python" in lower_sys:
+        return {"python": build_stub_python_script(user_prompt)}
 
     if "claims" in lower_sys:
         return build_stub_cited_reply(user_prompt)

@@ -71,8 +71,10 @@ def build_docker_command(
         # 4. Neutralize fork bombs
         "--pids-limit",
         "64",
-        # 5. Bound memory and CPU usage
+        # 5. Bound memory (with swap disabled above 256m) and CPU usage
         "--memory",
+        "256m",
+        "--memory-swap",
         "256m",
         "--cpus",
         "1.0",
@@ -136,8 +138,12 @@ class DockerSandboxRunner:
 
         with tempfile.TemporaryDirectory(prefix="citesheet_out_") as tmp_dir:
             out_dir = Path(tmp_dir)
+            # Ephemeral TemporaryDirectory defaults to 0700 (owner-only), which blocks
+            # non-root container UID 1000 from reading /out/user_script.py on Linux.
+            os.chmod(out_dir, 0o777)
             script_path = out_dir / "user_script.py"
             script_path.write_text(script_text, encoding="utf-8")
+            os.chmod(script_path, 0o644)
 
             cmd = build_docker_command(container_name, data_dir, out_dir, self.image)
             try:

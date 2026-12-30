@@ -1,0 +1,52 @@
+name: CiteSheet CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Least-privilege token: workflow can read the repo, nothing more
+permissions:
+  contents: read
+
+# Cancel older in-progress runs on the same branch/PR when a new commit is pushed
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LLM_STUB_MODE: "true"
+
+jobs:
+  verify:
+    name: Lint, Tests & M3 Sandbox Security Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install locked dependencies
+        run: uv sync --frozen --dev
+
+      - name: Run Ruff linter
+        run: uv run ruff check --select E,F,I backend evals/agentgateway
+
+      - name: Run unit, agent, and API test suites
+        run: uv run pytest -v --ignore=backend/tests/test_sandbox_escape.py
+
+      - name: Verify Docker daemon is available
+        run: docker info
+
+      - name: Build M3 Python sandbox image
+        run: docker build -t citesheet-sandbox:latest -f docker/sandbox.Dockerfile .
+
+      - name: Run Checkpoint 1 SQL & Docker escape suites
+        run: uv run pytest backend/tests/test_sandbox_escape.py backend/tests/test_sql_security.py -v

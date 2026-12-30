@@ -191,7 +191,18 @@ def reverify_answer(session_id: str, body: CitedAnswer) -> CitedAnswer:
     if not db_path.exists():
         raise HTTPException(status_code=400, detail="No session database found")
 
-    checked, _ = verify_claims(db_path, body.claims, body.source_tags)
+    python_outputs: dict[str, list[dict]] = {}
+    if body.table_preview is not None:
+        for tag in body.source_tags:
+            if tag.code_type == "python":
+                python_outputs[tag.tag_id] = body.table_preview
+
+    checked, _ = verify_claims(
+        db_path,
+        body.claims,
+        body.source_tags,
+        python_outputs=python_outputs,
+    )
     return CitedAnswer(
         summary=body.summary,
         claims=checked,

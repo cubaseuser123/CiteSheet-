@@ -97,3 +97,40 @@ def test_verify_claims_statuses_and_failures(tmp_path: Path) -> None:
     )
     assert repaired[0].status == "revised"
     assert repair_failures == []
+
+
+def test_verify_claims_handles_python_tag_without_rerunning(tmp_path: Path) -> None:
+    """Python tags should verify against recorded python_outputs without running Docker."""
+    db_path = tmp_path / "missing.duckdb"
+    py_tag = SourceTag(
+        tag_id="t1",
+        file="sales.csv",
+        sheet="csv",
+        columns=[],
+        excel_cols=[],
+        source_rows=[],
+        total_matching_rows=1,
+        code_type="python",
+        code="print(125.5)",
+    )
+    ok_claim = Claim(text="Median revenue is 125.5.", values=["125.5"], tag_ids=["t1"])
+    bad_claim = Claim(text="Median revenue is 999.", values=["999"], tag_ids=["t1"])
+
+    checked, failures = verify_claims(
+        db_path,
+        [ok_claim, bad_claim],
+        [py_tag],
+        python_outputs={"t1": [{"median": 125.5}]},
+    )
+    assert checked[0].status == "verified"
+    assert checked[1].status == "unverified"
+    assert len(failures) == 1
+
+    missing_checked, missing_failures = verify_claims(
+        db_path,
+        [ok_claim],
+        [py_tag],
+        python_outputs={},
+    )
+    assert missing_checked[0].status == "unverified"
+    assert len(missing_failures) == 2

@@ -106,11 +106,16 @@ def verify_claims(
     claims: list[Claim],
     source_tags: list[SourceTag],
     is_repair: bool = False,
+    python_outputs: dict[str, list[dict]] | None = None,
 ) -> tuple[list[Claim], list[str]]:
-    """Re-run cited SQL tags against DuckDB and check every claim's values."""
+    """Re-run SQL tags in DuckDB or read Python tag artifacts to verify every claim."""
     tags_by_id: dict[str, SourceTag] = {}
     for tag in source_tags:
         tags_by_id[tag.tag_id] = tag
+
+    recorded_python: dict[str, list[dict]] = {}
+    if python_outputs is not None:
+        recorded_python = python_outputs
 
     cached_results: dict[str, tuple[list[float], list[str]]] = {}
     checked_claims: list[Claim] = []
@@ -147,6 +152,14 @@ def verify_claims(
                         cached_results[tid] = extract_result_values(result["rows"])
                     except (ValueError, duckdb.Error, FileNotFoundError) as exc:
                         failures.append(f"Re-running tag '{tid}' failed: {exc}")
+                        cached_results[tid] = ([], [])
+                elif tag.code_type == "python":
+                    if tid in recorded_python:
+                        cached_results[tid] = extract_result_values(recorded_python[tid])
+                    else:
+                        failures.append(
+                            f"No recorded sandbox output found for Python tag '{tid}'."
+                        )
                         cached_results[tid] = ([], [])
                 else:
                     cached_results[tid] = ([], [])

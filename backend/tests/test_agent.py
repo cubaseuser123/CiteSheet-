@@ -239,3 +239,26 @@ def test_graph_repair_pass_revises_or_marks_unverified(tmp_path: Path, monkeypat
     assert unverified["cited_answer"]["claims"][0]["status"] == "unverified"
 
 
+def test_graph_python_tool_end_to_end(tmp_path: Path) -> None:
+    """Statistical questions should route through run_python and verify cleanly."""
+    uploads_dir = tmp_path / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = uploads_dir / "sales.csv"
+    csv_path.write_text("region,revenue\nNorth,100\nWest,250\nSouth,400\n", encoding="utf-8")
+    ingest_file(csv_path, tmp_path / "data.duckdb", tmp_path / "catalog.sqlite")
+
+    result = run_agent_question(
+        tmp_path,
+        "What is the median revenue?",
+        Settings(llm_stub_mode=True, sandbox_mode="subprocess_dev"),
+    )
+    assert result["tool_choice"] == "python"
+    assert result["error"] == ""
+    assert result["source_tags"][0]["code_type"] == "python"
+    cited = result["cited_answer"]
+    assert cited is not None
+    assert cited["claims"][0]["status"] == "verified"
+    assert "250.0" in cited["claims"][0]["values"]
+
+
+

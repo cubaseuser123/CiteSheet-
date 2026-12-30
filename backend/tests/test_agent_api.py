@@ -189,3 +189,51 @@ def test_cors_preflight_allows_configured_origin() -> None:
     assert resp.status_code == 200
     assert resp.headers.get("access-control-allow-origin") == "http://localhost:3000"
 
+
+def test_reverify_handles_python_cited_answer(tmp_path: Path) -> None:
+    old_dir = settings.sessions_dir
+    settings.sessions_dir = tmp_path
+    try:
+        csv_bytes = b"region,revenue\nNorth,100\nWest,250\nSouth,400\n"
+        up = client.post(
+            "/api/sessions/m3-reverify/upload",
+            files={"file": ("sales.csv", csv_bytes, "text/csv")},
+        )
+        assert up.status_code == 200
+
+        payload = {
+            "summary": "Median revenue is 250.0.",
+            "claims": [
+                {
+                    "text": "Median revenue is 250.0.",
+                    "values": ["250.0"],
+                    "tag_ids": ["t1"],
+                    "status": "unverified",
+                }
+            ],
+            "source_tags": [
+                {
+                    "tag_id": "t1",
+                    "file": "sales.csv",
+                    "sheet": "csv",
+                    "columns": [],
+                    "excel_cols": [],
+                    "source_rows": [],
+                    "total_matching_rows": 1,
+                    "code_type": "python",
+                    "code": "print(250.0)",
+                }
+            ],
+            "table_preview": [{"metric": "revenue", "median": 250.0}],
+        }
+        ok_resp = client.post("/api/sessions/m3-reverify/reverify", json=payload)
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["claims"][0]["status"] == "verified"
+
+        payload["claims"][0]["values"] = ["999999"]
+        bad_resp = client.post("/api/sessions/m3-reverify/reverify", json=payload)
+        assert bad_resp.status_code == 200
+        assert bad_resp.json()["claims"][0]["status"] == "unverified"
+    finally:
+        settings.sessions_dir = old_dir
+
